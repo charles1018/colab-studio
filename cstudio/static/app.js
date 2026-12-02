@@ -34,7 +34,7 @@ const SWAP_AR_MAP = {
 
 const PLACEHOLDERS = {
   t2i: "例如：台北街頭的霓虹拉麵攤，雨夜地面倒影，招牌寫著「極上豚骨」，電影級光影與蒸氣細節...",
-  edit: "例如：將 <image1> 主畫布中的角色換上 <image2> 的賽博龐克發光外套，背景改為夜晚的東京鐵塔，保留角色臉部特徵...",
+  edit: "例如：將 <image1> 中的角色換上 <image2> 的發光外套，切換為 85mm 半身特寫並將背景改為雨夜東京街頭，保留 <image1> 人物臉部特徵...",
 };
 
 // Application State

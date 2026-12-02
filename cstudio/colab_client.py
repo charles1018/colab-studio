@@ -136,6 +136,26 @@ def new_session_name() -> str:
     return f"{PREFIX}{time.strftime('%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"
 
 
+def _allocation_confirmed_absent(
+    session: str,
+    *,
+    account: str,
+    baseline: set[str] | frozenset[str] | None,
+    deadline: float | None = None,
+) -> bool:
+    if baseline is None:
+        return False
+    names, lout = sessions_checked(account=account, deadline=deadline)
+    assignments = listed_assignments(lout) if names is not None else None
+    return (
+        assignments is not None
+        and session not in assignments.values()
+        and assignments.keys() <= set(baseline)
+        and account_scope() == account
+        and not runtime_endpoint(session, deadline=deadline)
+    )
+
+
 def new_runtime(
     session: str,
     gpu: str,
@@ -145,33 +165,63 @@ def new_runtime(
     deadline: float | None = None,
     *,
     account: str | None = None,
+    retry_503: bool = False,
+    baseline: set[str] | frozenset[str] | None = None,
+    rounds: int = 1,
+    round_rest: int = 300,
 ) -> str:
     account = account or account_scope()
     if not account:
         raise RuntimeError("無法確認 Colab 登入身分")
-    for attempt in range(retries + 1):
-        if check_abort:
-            check_abort()
-        try:
-            timeout = remaining_time(ASSIGN_TIMEOUT, deadline)
-            out = colab("new", "-s", session, "--gpu", gpu, timeout=timeout, account=account, deadline=deadline)
-        except RuntimeError as e:
-            # Only the upstream explicit 412 rejection proves this request did not allocate.
-            refused = any(line.startswith(ALLOCATION_REFUSED) for line in str(e).splitlines())
-            if isinstance(e, ColabTimeout) or attempt == retries or not refused or runtime_endpoint(session, deadline=deadline):
-                raise
-            print(
-                f"⏳ Colab 拒絕配置 {gpu}，{wait:g} 秒後再試（第 {attempt + 1}/{retries} 次重試）",
-                flush=True,
-            )
+    rounds = max(1, int(rounds))
+    for round_idx in range(1, rounds + 1):
+        for attempt in range(retries + 1):
             if check_abort:
                 check_abort()
-            time.sleep(remaining_time(wait, deadline))
-        else:
-            receipts = re.findall(r"^CSTUDIO_ASSIGNED (\S+)$", out, re.M)
-            if len(receipts) == 1:
-                return receipts[0]
-            raise RuntimeError(f"無法確認 {session} 的遠端識別，配置狀態待確認")
+            try:
+                timeout = remaining_time(ASSIGN_TIMEOUT, deadline)
+                out = colab("new", "-s", session, "--gpu", gpu, timeout=timeout, account=account, deadline=deadline)
+            except RuntimeError as e:
+                if isinstance(e, ColabTimeout):
+                    raise
+                # Only an explicit 412 refusal, or an opt-in HTTP 503 with verified absence
+                # against the pre-allocation baseline, proves this request did not allocate.
+                refused = any(line.startswith(ALLOCATION_REFUSED) for line in str(e).splitlines())
+                confirmed_503 = (
+                    not refused
+                    and retry_503
+                    and isinstance(e, AllocationServiceUnavailable)
+                    and _allocation_confirmed_absent(session, account=account, baseline=baseline, deadline=deadline)
+                )
+                if (not refused and not confirmed_503) or (refused and runtime_endpoint(session, deadline=deadline)):
+                    raise
+                reason = "收到 HTTP 503（已確認未配置）" if confirmed_503 else "拒絕配置"
+                round_label = f"第 {round_idx}/{rounds} 輪，" if rounds > 1 else ""
+                if attempt < retries:
+                    print(
+                        f"⏳ Colab {reason} {gpu}，{wait:g} 秒後再試（{round_label}第 {attempt + 1}/{retries} 次重試）",
+                        flush=True,
+                    )
+                    if check_abort:
+                        check_abort()
+                    time.sleep(remaining_time(wait, deadline))
+                    continue
+                if round_idx < rounds:
+                    print(
+                        f"⏸️ 第 {round_idx}/{rounds} 輪未配到 {gpu}（{reason}），休息 {round_rest:g} 秒後進入下一輪",
+                        flush=True,
+                    )
+                    if check_abort:
+                        check_abort()
+                    time.sleep(remaining_time(round_rest, deadline))
+                    break
+                raise
+            else:
+                receipts = re.findall(r"^CSTUDIO_ASSIGNED (\S+)$", out, re.M)
+                if len(receipts) == 1:
+                    return receipts[0]
+                raise RuntimeError(f"無法確認 {session} 的遠端識別，配置狀態待確認")
+    raise RuntimeError(f"無法配置 {gpu}：{session}")
 
 
 def token_ok() -> bool:

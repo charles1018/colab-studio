@@ -485,6 +485,9 @@ def run_manifest(
     pin_models: bool = True,
     assign_retries: int = 5,
     assign_wait: int = 120,
+    retry_503: bool = False,
+    assign_rounds: int = 1,
+    assign_round_rest: int = 300,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
     exit_on_error: bool = True,
     should_abort: Callable[[], str | bool | None] | None = None,
@@ -502,6 +505,8 @@ def run_manifest(
         _fail("GPU 待命時間必須為有限數字", exit_on_error)
     if assign_retries < 0 or assign_wait < 0:
         _fail("GPU 配置的重試次數與等待時間必須為非負數", exit_on_error)
+    if assign_rounds < 1 or assign_round_rest < 0:
+        _fail("GPU 配置的排隊輪數必須至少為 1，輪間休息秒數必須為非負數", exit_on_error)
     if session:
         try:
             session = C.sanitize_session_name(session)
@@ -756,6 +761,8 @@ def run_manifest(
             endpoint = C.new_runtime(
                 session, gpu, retries=assign_retries, wait=assign_wait,
                 check_abort=_check_active, deadline=deadline, account=account,
+                retry_503=retry_503, baseline=frozenset(assignments),
+                rounds=assign_rounds, round_rest=assign_round_rest,
             )
             attached = created = owned = True
             C.set_keep(session, None, owner="owned", expected=reserved,

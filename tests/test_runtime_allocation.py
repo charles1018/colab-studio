@@ -1568,6 +1568,105 @@ with outputs.lock():
         self.assertEqual(progress.call_args.args[0]["stage"], "done")
         self.assertEqual(C.keep_info(self.session)["expires"], self.now + 15 * 60)
 
+    def test_retry_503_retries_after_confirming_no_new_runtime(self):
+        attempts = {"count": 0}
+
+        def fail_once_cleanly():
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                self.runtimes.pop(self.session, None)
+                raise C.AllocationServiceUnavailable("Colab GPU 配置收到 HTTP 503，配置結果待確認")
+
+        self.on_allocate.side_effect = fail_once_cleanly
+        result = self.run_manifest(assign_retries=2, assign_wait=60, retry_503=True)
+        self.assertNotIn("error", result)
+        self.assertEqual(self.commands.count("new"), 2)
+        self.assertGreaterEqual(self.now, 1_060.0)
+        self.assertLess(self.now, 1_120.0)
+
+    def test_retry_503_aborts_when_unnamed_runtime_appears(self):
+        def lose_reply_with_orphan():
+            self.runtimes["?"] = self.runtimes.pop(self.session)
+            raise C.AllocationServiceUnavailable("Colab GPU 配置收到 HTTP 503，配置結果待確認")
+
+        self.on_allocate.side_effect = lose_reply_with_orphan
+        with self.assertRaises(C.AllocationServiceUnavailable):
+            self.run_manifest(assign_retries=2, assign_wait=60, retry_503=True)
+        self.assertEqual(self.commands.count("new"), 1)
+        self.assertEqual(self.now, 1_000.0)
+        self.assertEqual(C.keep_info(self.session)["created_by"], "pending")
+
+    def test_retry_503_aborts_when_sessions_check_cannot_verify_absence(self):
+        def fail_503():
+            self.runtimes.pop(self.session, None)
+            raise C.AllocationServiceUnavailable("Colab GPU 配置收到 HTTP 503，配置結果待確認")
+
+        self.on_allocate.side_effect = fail_503
+        with patch.object(C, "sessions_checked", side_effect=[([], self.no_sessions), (None, "")]):
+            with self.assertRaises(C.AllocationServiceUnavailable):
+                self.run_manifest(assign_retries=2, assign_wait=60, retry_503=True)
+        self.assertEqual(self.commands.count("new"), 1)
+        self.assertEqual(C.keep_info(self.session)["created_by"], "pending")
+
+    def test_multi_round_queue_rests_between_rounds_and_succeeds(self):
+        attempts = {"count": 0}
+        sleeps = []
+
+        def record_sleep(seconds):
+            sleeps.append(seconds)
+            self.advance(seconds)
+
+        self.clock.sleep = record_sleep
+
+        def fail_three_times():
+            attempts["count"] += 1
+            if attempts["count"] <= 3:
+                self.runtimes.pop(self.session, None)
+                if attempts["count"] == 2:
+                    raise C.AllocationServiceUnavailable("Colab GPU 配置收到 HTTP 503，配置結果待確認")
+                raise RuntimeError(f"colab new failed\n{self.allocation_refused}")
+
+        self.on_allocate.side_effect = fail_three_times
+        result = self.run_manifest(
+            assign_retries=1,
+            assign_wait=60,
+            retry_503=True,
+            assign_rounds=2,
+            assign_round_rest=300,
+        )
+        self.assertNotIn("error", result)
+        self.assertEqual(self.commands.count("new"), 4)
+        self.assertEqual(sleeps[:3], [60, 300, 60])
+
+    def test_cli_passes_retry_503_and_round_options(self):
+        with (
+            patch.object(R, "run_manifest") as run_manifest,
+            patch.object(
+                sys,
+                "argv",
+                [
+                    "cstudio", "run", str(self.manifest), "--gpu", "L4",
+                    "--assign-retries", "14", "--assign-wait", "60",
+                    "--retry-503", "--assign-rounds", "3", "--assign-round-rest", "300",
+                ],
+            ),
+        ):
+            cli.main()
+        run_manifest.assert_called_once()
+        kwargs = run_manifest.call_args.kwargs
+        self.assertEqual(kwargs["assign_retries"], 14)
+        self.assertEqual(kwargs["assign_wait"], 60)
+        self.assertTrue(kwargs["retry_503"])
+        self.assertEqual(kwargs["assign_rounds"], 3)
+        self.assertEqual(kwargs["assign_round_rest"], 300)
+
+    def test_invalid_assign_round_options_fail_before_allocation(self):
+        with self.assertRaisesRegex(RuntimeError, "排隊輪數"):
+            self.run_manifest(assign_rounds=0)
+        with self.assertRaisesRegex(RuntimeError, "輪間休息"):
+            self.run_manifest(assign_round_rest=-1)
+        self.assertNotIn("new", self.commands)
+
 
 if __name__ == "__main__":
     unittest.main()

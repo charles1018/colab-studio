@@ -206,6 +206,13 @@ def main():
         parser.add_argument("--no-pin-models", action="store_true", help="略過 Hugging Face 模型的 revision、大小與 SHA-256 釘選")
     p_run.add_argument("--assign-retries", type=int, default=5)
     p_run.add_argument("--assign-wait", type=int, default=120)
+    p_run.add_argument(
+        "--retry-503",
+        action="store_true",
+        help="收到 Colab HTTP 503 時，先確認伺服器無新增配置（含未命名機器）再自動等待重試",
+    )
+    p_run.add_argument("--assign-rounds", type=int, default=1, help="GPU 配置排隊輪數（預設 1）")
+    p_run.add_argument("--assign-round-rest", type=int, default=300, help="每輪排不到 GPU 時休息秒數（預設 300）")
 
     p_recover = sub.add_parser("recover", help="從原 Colab runtime 補抓指定批次已完成的成果")
     p_recover.add_argument("manifest", help="原工作目錄的 manifest.json 路徑")
@@ -269,6 +276,9 @@ def main():
                 pin_models=not args.no_pin_models,
                 assign_retries=args.assign_retries,
                 assign_wait=args.assign_wait,
+                retry_503=args.retry_503,
+                assign_rounds=args.assign_rounds,
+                assign_round_rest=args.assign_round_rest,
             )
         except (C.AllocationServiceUnavailable, R.RunCancelled) as exc:
             raise SystemExit(str(exc)) from None

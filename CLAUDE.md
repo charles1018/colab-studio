@@ -36,6 +36,9 @@ uv run --locked --offline --no-sync cstudio plan jobs/demo_qwen21/manifest.json 
 # 啟動 Colab GPU 生成，逐項驗證並同步回本地 out/
 uv run cstudio run jobs/demo_qwen21/manifest.json --gpu L4 [--quant Q4_K_M] [--session NAME]
 
+# GPU 搶手時啟用多輪排隊（確認無新增未命名配置後安全重試 HTTP 503；例：每輪 15 次間隔 60s，排不到休 5 分鐘，共 6 輪）
+uv run cstudio run jobs/demo_qwen21/manifest.json --gpu L4 --retry-503 --assign-retries 14 --assign-wait 60 --assign-rounds 6 --assign-round-rest 300 --idle-minutes 20
+
 # Session 與資源管理
 uv run cstudio sessions                          # 查看開啟中的 GPU 與自動關機倒數
 uv run cstudio keep --session NAME --minutes 60  # 延長保留 GPU
@@ -67,6 +70,8 @@ Linux 已實測 Colab OAuth 與 CLI，也以本機瀏覽器驗證工作台。已
 
 `stop --all` 只關閉 Colab Studio 已登記的 Session。要關閉外部 Session，請明確指定 `--session NAME`。CLI 只有在所有目標均確認已關閉時才回傳成功，未確認的自有 Session 會保留 watchdog 重試紀錄。
 
+GPU 難排時，建議首輪執行**不要**急著加 `--stop-after`，改用預設或 `--idle-minutes 20` 保留熱機（由 watchdog 兜底自動關機）。趁模型權重仍快取於 VM 內目視檢查成果，針對不滿意的分鏡調整提示詞或種子並以 `--session NAME` 熱重跑（省去重新排隊與下載模型），確認滿意後再以 `cstudio stop --session NAME` 關機。預設遇到 Colab 配置 HTTP 503 會立刻中止並交給 watchdog 確認；加上 `--retry-503` 則會在每次 503 後以 `sessions` 清單比對配置前基線，僅在確認無任何新增或未命名機器時才依 `--assign-wait` 與 `--assign-rounds` / `--assign-round-rest` 安全重試。
+
 ---
 
 ## 2. 模型設定與驗證範圍
@@ -95,7 +100,7 @@ Linux 離線測試驗證 manifest、生成圖組裝、權重選取、成果同�
 
 Colab L4 搭配 Q2_K 已實測 T2I、RGBA（含透明像素）、提示詞擴寫（PE），以及 1～10 張 Edit 參考圖的有序上傳、SHA-256 驗證、ComfyUI history 和成果同步。參考圖較多時，尤其是 9～10 張，構圖、編號和挖孔位置受模型及量化限制，Studio 不保證精確重現。
 
-L4（22.03 GiB）上，關閉 PE 時，Studio 預設的原生 INT8 UNet 與 Q4_K_M 均通過 1024×1024 的 T2I 及雙圖 Edit。INT8 另通過 `edit_resolution: 0` 的 Edit 首圖尺寸（768×512）。L4 上的預設 INT8 組合先前以 `--gpu-only` 實測通過 2048×2048 的 2K T2I。現行會使用 `normal-vram`，此模式下的 2K 尚未實測。已實測的成果均通過同步、SHA-256、ComfyUI history 和基本目視檢查。
+L4（22.03 GiB）上，關閉 PE 時，Studio 預設的原生 INT8 UNet 與 Q4_K_M 均通過 1024×1024 的 T2I 及雙圖 Edit。INT8 另通過 `edit_resolution: 0` 的 Edit 首圖尺寸（768×512），並於 `normal-vram` 實測通過 `1536×2048`（`edit_resolution: 0`）的單圖與雙圖 2K Edit（單張約 42～47 秒，4/4 同步並通過 SHA-256 與 100% 細節目視檢查）。L4 上的預設 INT8 組合先前以 `--gpu-only` 實測通過 2048×2048 的 2K T2I，現行 `normal-vram` 下的 2K T2I 尚未實測。已實測的成果均通過同步、SHA-256、ComfyUI history 和基本目視檢查。
 
 BF16 搭配預設 INT8 文字編碼器及 VAE 時，權重合計約 22.6 GiB，超過 L4 的 22.03 GiB。Studio 會逐一按實際權重大小及畫布、Edit 參考圖尺寸估算用量，預留執行空間。每項任務都放得下且關閉 PE 時才使用 `--gpu-only`。含 BF16 的 L4 批次及有 PE 的批次會使用 `normal-vram`，讓 ComfyUI 可將部分權重移到系統記憶體。
 
@@ -147,11 +152,13 @@ CLI、工作台與 Colab worker 使用共用的 [manifest 驗證規則](schema/m
 
 進階任務可指定 `cfg`、`sampler`、`sigmas` 與單張等待秒數 `timeout`。自訂 `sigmas` 使用逗號或空白分隔的十進位數字，至少兩項，依序遞減且非負。模型快取與 PE 設定可放在頂層作預設值，再由各任務覆寫。
 
-- **改圖 (`mode: "edit"`) 提示詞規則**：
+- **改圖 (`mode: "edit"`) 提示詞規則與實戰要點**：
   - `inputs` 每項使用相對於 manifest 資料夾的路徑，以 `/` 分隔。可用同一資料夾的檔案與巢狀子目錄。跨 Job 沿用圖片時，可從網頁畫廊選取作品，工作台會複製到新 Job 的 `inputs/`。
-  - 單張參考圖時直接描述如何修改該圖（或使用 `<image1>`）。
-  - 多張參考圖（最多 10 張）時，在提示詞中明確以 `<image1>`, `<image2>`... 指定每張圖的角色（通常 `<image1>` 為要修改的主畫布）。
-  - 預設畫布依第 1 張參考圖的比例。未設定 `edit_resolution` 時，Job 的 `resolution: "2K"` 會使用約 4 MP，其他情況使用約 1 MP。設 `edit_resolution: 0` 會使用第 1 張圖的原始尺寸並對齊 32。可用 `"custom_size": true` 選擇自訂長寬比與解析度，或指定成對的 `width`、`height`。
+  - **參考圖標記**：多張參考圖（2～10 張）必須明確以 `<image1>`, `<image2>`... 指定每張圖的角色（勿寫「圖 1」、「the first image」）。單張參考圖時直接自然指稱「原圖 / the image」（尤其開啟 PE 時不可使用 `<image1>` 標記）。
+  - **五段動作指令結構**：Qwen-Image-2.1 採用 Qwen3-VL 編碼器，改圖指令宜採「`[動作動詞/任務]` → `[主體與 <imageN> 角色分配]` → `[新環境/背景]` → `[鏡頭景別與構圖]` → `[光影與保留項目]`」，而非單純靜態場景描述。
+  - **破除 `<image1>` 畫布黏著（Under-editing）**：直接沿用文生圖風格描述，或在提示詞中反覆提及「來自 `<image1>` 的場景／背景」，會讓 Edit 模型將 `<image1>` 鎖死為固定主畫布，導致特寫拉不近、入水或換機位幅度不足。若要生成全新分鏡視角、大幅拉近特寫或更換場景，開頭應明確下達重取景指令（例如 `Generate a completely new tightly cropped close-up—discard the original camera distance and background layout of <image1>`），將 `<image1>` 角色限縮為人物身分與服裝參考，並明確描述新的背景與景深（如 `85mm f/2.0 bokeh`、`low-angle shot`、`waist-up portrait`）。
+  - **Turbo 8 步版忌過度重述固定外觀**：保留人物臉部或服裝時直接指向參考圖即可，過於冗長的重複外觀描寫與負面詞反而容易稀釋動作與鏡頭切換指令。
+  - **尺寸與編碼解析度**：預設畫布依第 1 張參考圖的比例。未設定 `edit_resolution` 時，Job 的 `resolution: "2K"` 會使用約 4 MP，其他情況使用約 1 MP（L4 上 INT8 關閉 PE 時可放進 `--gpu-only` 執行）。設 `edit_resolution: 0` 會保留參考圖原始像素並對齊 32，搭配 `"custom_size": true` 與成對的 `width`、`height`（例如 `1536×2048`）可在不對小參考圖過度放大補點的情況下輸出高解析度成品。
 
 ---
 
