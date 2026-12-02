@@ -1596,6 +1596,40 @@ with outputs.lock():
         self.assertEqual(self.now, 1_000.0)
         self.assertEqual(C.keep_info(self.session)["created_by"], "pending")
 
+    def test_retry_503_aborts_before_retry_when_unnamed_runtime_appears_during_wait(self):
+        def fail_503_cleanly():
+            self.runtimes.pop(self.session, None)
+            raise C.AllocationServiceUnavailable("Colab GPU 配置收到 HTTP 503，配置結果待確認")
+
+        def appear_during_wait(seconds):
+            self.advance(seconds)
+            self.runtimes["?"] = "delayed-orphan-endpoint"
+
+        self.on_allocate.side_effect = fail_503_cleanly
+        self.clock.sleep = appear_during_wait
+        with self.assertRaises(C.AllocationServiceUnavailable):
+            self.run_manifest(assign_retries=2, assign_wait=60, retry_503=True)
+        self.assertEqual(self.commands.count("new"), 1)
+        self.assertEqual(self.now, 1_060.0)
+        self.assertEqual(C.keep_info(self.session)["created_by"], "pending")
+
+    def test_retry_503_aborts_before_next_round_when_unnamed_runtime_appears_during_rest(self):
+        def fail_503_cleanly():
+            self.runtimes.pop(self.session, None)
+            raise C.AllocationServiceUnavailable("Colab GPU 配置收到 HTTP 503，配置結果待確認")
+
+        def appear_during_rest(seconds):
+            self.advance(seconds)
+            self.runtimes["?"] = "delayed-round-orphan"
+
+        self.on_allocate.side_effect = fail_503_cleanly
+        self.clock.sleep = appear_during_rest
+        with self.assertRaises(C.AllocationServiceUnavailable):
+            self.run_manifest(assign_retries=0, assign_wait=60, retry_503=True, assign_rounds=2, assign_round_rest=300)
+        self.assertEqual(self.commands.count("new"), 1)
+        self.assertEqual(self.now, 1_300.0)
+        self.assertEqual(C.keep_info(self.session)["created_by"], "pending")
+
     def test_retry_503_aborts_when_sessions_check_cannot_verify_absence(self):
         def fail_503():
             self.runtimes.pop(self.session, None)

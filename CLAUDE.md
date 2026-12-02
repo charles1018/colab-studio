@@ -70,7 +70,7 @@ Linux 已實測 Colab OAuth 與 CLI，也以本機瀏覽器驗證工作台。已
 
 `stop --all` 只關閉 Colab Studio 已登記的 Session。要關閉外部 Session，請明確指定 `--session NAME`。CLI 只有在所有目標均確認已關閉時才回傳成功，未確認的自有 Session 會保留 watchdog 重試紀錄。
 
-GPU 難排時，建議首輪執行**不要**急著加 `--stop-after`，改用預設或 `--idle-minutes 20` 保留熱機（由 watchdog 兜底自動關機）。趁模型權重仍快取於 VM 內目視檢查成果，針對不滿意的分鏡調整提示詞或種子並以 `--session NAME` 熱重跑（省去重新排隊與下載模型），確認滿意後再以 `cstudio stop --session NAME` 關機。預設遇到 Colab 配置 HTTP 503 會立刻中止並交給 watchdog 確認；加上 `--retry-503` 則會在每次 503 後以 `sessions` 清單比對配置前基線，僅在確認無任何新增或未命名機器時才依 `--assign-wait` 與 `--assign-rounds` / `--assign-round-rest` 安全重試。
+GPU 難排時，建議首輪執行**不要**急著加 `--stop-after`，改用預設或 `--idle-minutes 20` 保留熱機（由 watchdog 兜底自動關機）。趁模型權重仍快取於 VM 內目視檢查成果，若沿用同一份 manifest 修改提示詞或種子，以 `--session NAME --remake-stale` 熱重跑（只重做變更項目，其餘已驗證成果直接沿用；若另建新 manifest 則用 `--session NAME`），確認滿意後再以 `cstudio stop --session NAME` 關機。預設遇到 Colab 配置 HTTP 503 會立刻中止並交給 watchdog 確認；加上 `--retry-503` 則會在收到 503 當下與每次等待結束重送 `new` 前，**兩度**以 `sessions` 清單比對配置前基線，僅在確認無任何新增或未命名 `[?]` 機器時才依 `--assign-wait` 與 `--assign-rounds` / `--assign-round-rest` 重試（因 Colab 配置 API 無冪等鍵，若後端在重送之後才延遲建出前次請求仍屬已知平台限制，故預設關閉由使用者顯式決定）。
 
 ---
 

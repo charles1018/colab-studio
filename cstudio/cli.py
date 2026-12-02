@@ -209,7 +209,7 @@ def main():
     p_run.add_argument(
         "--retry-503",
         action="store_true",
-        help="收到 Colab HTTP 503 時，先確認伺服器無新增配置（含未命名機器）再自動等待重試",
+        help="收到 Colab HTTP 503 時，於等待前後兩次核對伺服器無新增配置（含未命名機器）後重試（Colab 無冪等鍵，預設關閉）",
     )
     p_run.add_argument("--assign-rounds", type=int, default=1, help="GPU 配置排隊輪數（預設 1）")
     p_run.add_argument("--assign-round-rest", type=int, default=300, help="每輪排不到 GPU 時休息秒數（預設 300）")

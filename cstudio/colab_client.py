@@ -174,27 +174,37 @@ def new_runtime(
     if not account:
         raise RuntimeError("無法確認 Colab 登入身分")
     rounds = max(1, int(rounds))
+    seen_503 = False
     for round_idx in range(1, rounds + 1):
         for attempt in range(retries + 1):
             if check_abort:
                 check_abort()
+            if seen_503 and not _allocation_confirmed_absent(
+                session, account=account, baseline=baseline, deadline=deadline,
+            ):
+                raise AllocationServiceUnavailable("Colab GPU 配置收到 HTTP 503，配置結果待確認")
             try:
                 timeout = remaining_time(ASSIGN_TIMEOUT, deadline)
                 out = colab("new", "-s", session, "--gpu", gpu, timeout=timeout, account=account, deadline=deadline)
             except RuntimeError as e:
                 if isinstance(e, ColabTimeout):
                     raise
+                has_next = attempt < retries or round_idx < rounds
                 # Only an explicit 412 refusal, or an opt-in HTTP 503 with verified absence
-                # against the pre-allocation baseline, proves this request did not allocate.
+                # against the pre-allocation baseline (checked again right before any retry),
+                # is eligible to continue queuing.
                 refused = any(line.startswith(ALLOCATION_REFUSED) for line in str(e).splitlines())
                 confirmed_503 = (
-                    not refused
+                    has_next
+                    and not refused
                     and retry_503
                     and isinstance(e, AllocationServiceUnavailable)
                     and _allocation_confirmed_absent(session, account=account, baseline=baseline, deadline=deadline)
                 )
-                if (not refused and not confirmed_503) or (refused and runtime_endpoint(session, deadline=deadline)):
+                if not has_next or (not refused and not confirmed_503) or (refused and runtime_endpoint(session, deadline=deadline)):
                     raise
+                if confirmed_503:
+                    seen_503 = True
                 reason = "收到 HTTP 503（已確認未配置）" if confirmed_503 else "拒絕配置"
                 round_label = f"第 {round_idx}/{rounds} 輪，" if rounds > 1 else ""
                 if attempt < retries:
